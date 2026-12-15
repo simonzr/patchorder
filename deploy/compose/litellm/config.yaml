@@ -1,0 +1,14 @@
+# LiteLLM proxy: the only LLM endpoint the code talks to (OpenAI-compatible).
+# Today it forwards to llama-server on the Mac; in phase 8 the same model
+# name will point to vLLM on a rented GPU, with no change in the code.
+
+model_list:
+  - model_name: local # the name the code asks for
+    litellm_params:
+      model: openai/local # "openai/" = speak the OpenAI API to api_base
+      api_base: http://host.docker.internal:8080/v1
+      api_key: none # llama-server only listens on 127.0.0.1, no key needed
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL

@@ -1,0 +1,94 @@
+# PatchOrder local stack, one Docker Compose file split into profiles.
+#
+#   core   Postgres (pgvector), Neo4j, LiteLLM        <- this file, phase 0
+#   ingest Airflow                                     <- phase 1
+#   obs    Langfuse, Prometheus, Grafana               <- phase 5
+#
+# Never run the three profiles together on the 16 GB laptop (see ADR-0002).
+# llama-server is NOT here: it runs natively on macOS (make llm-up) and the
+# containers reach it through host.docker.internal.
+#
+# Start with `make up` from the repo root, not with docker compose directly:
+# the Makefile passes the .env file and starts llama-server first.
+
+name: patchorder
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg18
+    profiles: [core]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: patchorder
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Postgres 18 images keep their data under /var/lib/postgresql/18/...
+      - postgres-data:/var/lib/postgresql
+      # Runs once, on an empty volume: creates the extra databases.
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d patchorder"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 1g
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5.26.35-community
+    profiles: [core]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+      # Small, explicit memory budget instead of Neo4j's auto-sizing.
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1g
+      NEO4J_server_memory_pagecache_size: 512m
+    ports:
+      - "127.0.0.1:7474:7474" # browser UI
+      - "127.0.0.1:7687:7687" # Bolt protocol
+    volumes:
+      - neo4j-data:/data
+    healthcheck:
+      # bash's /dev/tcp: no need for curl or wget in the image.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    mem_limit: 2g
+    restart: unless-stopped
+
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.113.4
+    profiles: [core]
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/litellm
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    extra_hosts:
+      # Built into Docker Desktop; this line makes it work on Linux too.
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    # Measured 777 MiB idle on 2026-12-14: 1g left too little headroom.
+    mem_limit: 1536m
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  neo4j-data:
